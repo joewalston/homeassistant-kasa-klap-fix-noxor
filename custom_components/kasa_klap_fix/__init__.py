@@ -1,10 +1,7 @@
 """Patch python-kasa so KLAP-failing Kasa devices work again.
 
-Add to configuration.yaml:
-
-    kasa_klap_fix:
-
-For devices whose firmware moved to TPAP, also give the TP-Link account:
+For devices whose firmware moved to TPAP, give the TP-Link account in
+configuration.yaml:
 
     kasa_klap_fix:
       username: !secret tplink_username
@@ -23,15 +20,11 @@ from homeassistant.helpers.typing import ConfigType
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "kasa_klap_fix"
-CONF_FORCE_XOR_HOSTS = "force_xor_hosts"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 
 _OPTIONS_SCHEMA = vol.Schema(
     {
-        vol.Optional(CONF_FORCE_XOR_HOSTS, default=list): vol.All(
-            cv.ensure_list, [cv.string]
-        ),
         vol.Inclusive(CONF_USERNAME, "tplink_account"): cv.string,
         vol.Inclusive(CONF_PASSWORD, "tplink_account"): cv.string,
     }
@@ -47,7 +40,6 @@ CONFIG_SCHEMA = vol.Schema(
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Apply the patch before the tplink integration connects."""
     domain_config = config.get(DOMAIN) or {}
-    hosts = domain_config.get(CONF_FORCE_XOR_HOSTS) or []
     account = None
     if domain_config.get(CONF_USERNAME):
         account = (domain_config[CONF_USERNAME], domain_config[CONF_PASSWORD])
@@ -58,15 +50,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         # imports into apply(), which runs in the executor below.
         from .patch import apply, resolved_imports
 
-        await hass.async_add_executor_job(apply, hosts, account)
+        await hass.async_add_executor_job(apply, account)
         _LOGGER.debug("kasa_klap_fix: resolved %s", resolved_imports())
     except Exception:
         _LOGGER.exception("kasa_klap_fix: FAILED to apply patch")
         return False
     _LOGGER.info(
-        "kasa_klap_fix: patch applied (XOR forced for: %s; TP-Link account for "
-        "TPAP: %s)",
-        ", ".join(hosts) if hosts else "no hosts",
+        "kasa_klap_fix: patch applied (TP-Link account for TPAP: %s)",
         "configured" if account else "not configured",
     )
 

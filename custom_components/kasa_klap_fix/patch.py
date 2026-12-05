@@ -2,18 +2,7 @@
 
 Two independent fallbacks, applied to python-kasa at runtime.
 
-1. force_xor_hosts
-   Several Kasa models that HA discovers as KLAP still answer the legacy
-   unauthenticated XOR protocol on port 9999. `kasa/device_factory.py` maps the
-   whole IOT family to KLAP:
-
-       "IOT.KLAP": (IotProtocol, KlapTransport),
-
-   ...because discovery on port 20002 advertises KLAP, even though port 9999 is
-   open and working. For the hosts listed here we return the XOR transport
-   instead, so no credentials are needed at all.
-
-2. KLAP v1 -> v2 auto-fallback
+1. KLAP v1 -> v2 auto-fallback
    Legacy devices that take a firmware update keep the IOT command set but move
    to KLAP v2 hashing:
 
@@ -29,7 +18,7 @@ Two independent fallbacks, applied to python-kasa at runtime.
 A device that works on v1 never takes an extra round trip, which keeps this safe
 on a mixed fleet.
 
-3. TPAP fallback
+2. TPAP fallback
    Firmware 1.4.0 for the HS200 (and other SMART.* Kasa/Tapo devices) drops
    KLAP and AES for TPAP, a SPAKE2+ login no released python-kasa speaks. The
    device then answers the KLAP handshake with a plain "200 OK" web page, or
@@ -43,14 +32,14 @@ on a mixed fleet.
    the component's configuration (or right after a re-authentication, while
    Home Assistant still holds them in memory).
 
-4. Device type from the device, not the family
+3. Device type from the device, not the family
    When Home Assistant reconnects to a saved IOT-family device over KLAP,
    python-kasa 0.10.x picks its class from the family name alone, and
    IOT.SMARTPLUGSWITCH always maps to a plain plug. It only asks the device
-   what it is when the connection starts on XOR. Fallbacks 1 and 2 start on
-   KLAP, so an HS300 strip came up as one plug with no outlets and HS220 /
-   KS220 dimmers with no brightness. We ask the device first on every IOT
-   connection, as later python-kasa does.
+   what it is when the connection started on a non-KLAP transport, and the
+   v2 fallback above starts on KLAP, so an HS300 strip came up as one plug
+   with no outlets and HS220 / KS220 dimmers with no brightness. We ask the
+   device first on every IOT connection, as later python-kasa does.
 """
 
 from __future__ import annotations
@@ -68,12 +57,10 @@ _LOGGER = logging.getLogger(__name__)
 # from an executor via apply() — keeps that work off the loop and clears HA's
 # "Detected blocking call to listdir" warning.
 device_factory = None
-DeviceConfig = None
 AuthenticationError = None
 IotProtocol = None
 KlapTransport = None
 KlapTransportV2 = None
-XorTransport = None
 KasaException = None
 ConnectionError_ = None
 TimeoutError_ = None
@@ -95,17 +82,15 @@ def _load_kasa() -> None:
     stays off the event loop. python-kasa has moved these between modules across
     releases, so each is resolved from its known locations in turn.
     """
-    global device_factory, DeviceConfig, AuthenticationError
-    global IotProtocol, KlapTransport, KlapTransportV2, XorTransport
+    global device_factory, AuthenticationError
+    global IotProtocol, KlapTransport, KlapTransportV2
     global KasaException, ConnectionError_, TimeoutError_, SmartProtocol
     global AesTransport, Credentials, TpapTransport
 
     from kasa import device_factory as _device_factory
-    from kasa.deviceconfig import DeviceConfig as _DeviceConfig
     from kasa.exceptions import AuthenticationError as _AuthenticationError
 
     device_factory = _device_factory
-    DeviceConfig = _DeviceConfig
     AuthenticationError = _AuthenticationError
 
     for _mod in ("kasa.protocols", "kasa.iotprotocol", "kasa"):
@@ -120,13 +105,6 @@ def _load_kasa() -> None:
             _m = __import__(_mod, fromlist=["KlapTransport"])
             KlapTransport = _m.KlapTransport
             KlapTransportV2 = _m.KlapTransportV2
-            break
-        except (ImportError, AttributeError):
-            continue
-
-    for _mod in ("kasa.transports", "kasa.xortransport", "kasa.protocol", "kasa"):
-        try:
-            XorTransport = __import__(_mod, fromlist=["XorTransport"]).XorTransport
             break
         except (ImportError, AttributeError):
             continue
@@ -177,11 +155,6 @@ def load_tpap() -> bool:
 
 _PATCH_FLAG = "_kasa_klap_fix_patched"
 
-#: Hosts forced onto XOR immediately, skipping the KLAP attempt entirely.
-#: Optional - the automatic fallback below handles this without a list, so
-#: only use it to avoid the one failed handshake per device at startup.
-FORCE_XOR_HOSTS: set[str] = set()
-
 
 def _rehash(transport: KlapTransport) -> None:
     """Recompute cached auth hashes after the transport's class has changed."""
@@ -213,6 +186,12 @@ def _patch_handshake() -> None:
             except AuthenticationError:
                 self.__class__ = KlapTransport  # put it back
                 _rehash(self)
+                _LOGGER.warning(
+                    "%s failed KLAP v1 and v2 authentication; the legacy "
+                    "unauthenticated protocol is not supported in this fork, "
+                    "so it will not connect unless a supported protocol works.",
+                    self._host,
+                )
                 raise
             _LOGGER.warning(
                 "Device %s authenticated with KLAP v2 hashes despite being an "
@@ -222,85 +201,6 @@ def _patch_handshake() -> None:
             return result
 
     KlapTransport.perform_handshake1 = perform_handshake1  # type: ignore[method-assign]
-
-
-#: Hosts already proven to speak XOR, so a transient refusal on port 9999
-#: cannot demote a device that was working a minute ago.
-_XOR_PROVEN: set[str] = set()
-
-
-async def _xor_reachable(host: str, timeout: float = 4.0, attempts: int = 3) -> bool:
-    """True if the device answers the legacy XOR port.
-
-    These devices accept only one connection at a time, so a single refused
-    connect means "busy", not "unsupported". Retry before concluding anything.
-    """
-    if host in _XOR_PROVEN:
-        return True
-    for attempt in range(attempts):
-        try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, 9999), timeout
-            )
-            writer.close()
-            _XOR_PROVEN.add(host)
-            return True
-        except Exception:
-            if attempt < attempts - 1:
-                await asyncio.sleep(2)
-    return False
-
-
-def _patch_iot_query() -> None:
-    """Fall back to unauthenticated XOR when KLAP auth fails.
-
-    Keyed on nothing but the live connection, so it follows devices across DHCP
-    address changes instead of relying on a hand-maintained IP list.
-    """
-    original = IotProtocol.query
-
-    async def query(self, request, retry_count: int = 3):  # type: ignore[no-untyped-def]
-        try:
-            return await original(self, request, retry_count)
-        except AuthenticationError:
-            host = self._transport._host
-            if isinstance(self._transport, XorTransport):
-                raise
-            if not await _xor_reachable(host):
-                raise  # no legacy port; nothing to fall back to
-            _LOGGER.warning(
-                "KLAP authentication failed for %s but port 9999 is open; "
-                "falling back to the unauthenticated XOR transport.",
-                host,
-            )
-            config = self._transport._config
-            try:
-                await self._transport.close()
-            except Exception:
-                pass
-            self._transport = XorTransport(config=config)
-            return await original(self, request, retry_count)
-
-    IotProtocol.query = query  # type: ignore[method-assign]
-
-
-def _patch_factory() -> None:
-    original = device_factory.get_protocol
-
-    def get_protocol(config: DeviceConfig, *, strict: bool = False):
-        if config.host in FORCE_XOR_HOSTS:
-            _LOGGER.info(
-                "Forcing unauthenticated XOR transport for %s", config.host
-            )
-            return IotProtocol(transport=XorTransport(config=config))
-        return original(config, strict=strict)
-
-    device_factory.get_protocol = get_protocol
-    # The tplink integration imports the symbol directly in some versions.
-    for mod_name in ("kasa.discover", "kasa.device"):
-        mod = __import__(mod_name, fromlist=["get_protocol"])
-        if getattr(mod, "get_protocol", None) is original:
-            mod.get_protocol = get_protocol
 
 
 #: TP-Link account used for TPAP logins when Home Assistant has only a hash.
@@ -315,6 +215,8 @@ _TPAP_PROBE_BACKOFF = 600.0
 #: counts toward the device's lockout, so wait a long time before another.
 _TPAP_AUTH_BACKOFF = 6 * 3600.0
 _TPAP_WARNED: set[str] = set()
+#: Hosts for which we have already warned that no supported protocol works.
+_TPAP_FAIL_WARNED: set[str] = set()
 #: Hosts currently on the TPAP transport, for diagnostics.
 TPAP_HOSTS: set[str] = set()
 
@@ -374,9 +276,9 @@ async def _tpap_probe(transport):  # type: ignore[no-untyped-def]
 def _patch_smart_query() -> None:
     """Fall back to TPAP when a SMART device no longer speaks KLAP or AES.
 
-    Like the XOR fallback this is decided per live connection, from how the
-    device actually answers, so it needs no list of hosts and leaves devices
-    that still log in normally untouched.
+    Decided per live connection, from how the device actually answers, so it
+    needs no list of hosts and leaves devices that still log in normally
+    untouched.
     """
     original = SmartProtocol._query
 
@@ -389,9 +291,18 @@ def _patch_smart_query() -> None:
             # Not only KasaException: the AES transport fails with a bare
             # JSONDecodeError on firmware that moved to TPAP.
             old = self._transport
-            if not _tpap_candidate(old):
-                raise
             host = old._host
+            if not _tpap_candidate(old):
+                if host not in _TPAP_FAIL_WARNED:
+                    _TPAP_FAIL_WARNED.add(host)
+                    _LOGGER.warning(
+                        "%s failed its login (%s) and no further protocol "
+                        "fallback applies; it will not connect unless a "
+                        "supported protocol works.",
+                        host,
+                        first,
+                    )
+                raise
             if _TPAP_BACKOFF.get(host, 0.0) > time.monotonic():
                 raise
             # The KLAP and AES transports substitute an empty Credentials
@@ -490,8 +401,8 @@ def _patch_device_class() -> None:
     """Pick the class of an IOT device from its sysinfo on KLAP too.
 
     Mirrors what python-kasa does after 0.10.x, where `_connect` no longer
-    limits the sysinfo lookup to XOR connections. Based on the approach in
-    pull request #1 by Corey Donohoe (@atmos).
+    limits the sysinfo lookup to a single transport type. Based on the
+    approach in pull request #1 by Corey Donohoe (@atmos).
     """
     original = getattr(device_factory, "_connect", None)
     get_class = getattr(device_factory, "get_device_class_from_sys_info", None)
@@ -504,13 +415,10 @@ def _patch_device_class() -> None:
         return
 
     async def _connect(config, protocol):  # type: ignore[no-untyped-def]
-        # XOR connections already get this treatment from python-kasa.
-        if not isinstance(protocol, IotProtocol) or isinstance(
-            protocol._transport, XorTransport
-        ):
+        if not isinstance(protocol, IotProtocol):
             return await original(config, protocol)
         # A login failure here propagates exactly as it would have from the
-        # original's first update(), after the KLAP v2 and XOR fallbacks ran.
+        # original's first update(), after the KLAP v2 fallback ran.
         info = await protocol.query(sysinfo_query)
         try:
             device_class = get_class(info)
@@ -536,12 +444,11 @@ def resolved_imports() -> dict:
         "IotProtocol": getattr(IotProtocol, "__module__", None),
         "KlapTransport": getattr(KlapTransport, "__module__", None),
         "KlapTransportV2": getattr(KlapTransportV2, "__module__", None),
-        "XorTransport": getattr(XorTransport, "__module__", None),
         "TpapTransport": getattr(TpapTransport, "__module__", None),
     }
 
 
-def apply(force_xor_hosts=(), tpap_credentials=None) -> None:
+def apply(tpap_credentials=None) -> None:
     """Apply the fallbacks. Safe to call more than once.
 
     tpap_credentials is an optional (username, password) pair for the TPAP
@@ -554,7 +461,7 @@ def apply(force_xor_hosts=(), tpap_credentials=None) -> None:
         _load_kasa()
     missing = [n for n, v in {
         "IotProtocol": IotProtocol, "KlapTransport": KlapTransport,
-        "KlapTransportV2": KlapTransportV2, "XorTransport": XorTransport,
+        "KlapTransportV2": KlapTransportV2,
     }.items() if v is None]
     if missing:
         raise RuntimeError(
@@ -562,22 +469,18 @@ def apply(force_xor_hosts=(), tpap_credentials=None) -> None:
             + ", ".join(missing)
             + f". Resolved: {resolved_imports()}"
         )
-    FORCE_XOR_HOSTS.update(force_xor_hosts)
     global TPAP_CREDENTIALS
     if tpap_credentials and tpap_credentials[0] and Credentials is not None:
         TPAP_CREDENTIALS = Credentials(tpap_credentials[0], tpap_credentials[1])
     if getattr(KlapTransport, _PATCH_FLAG, False):
         return
     _patch_handshake()
-    _patch_iot_query()
-    _patch_factory()
     _patch_device_class()
     if SmartProtocol is not None:
         _patch_smart_query()
     setattr(KlapTransport, _PATCH_FLAG, True)
     _LOGGER.info(
-        "kasa_klap_fix applied (XOR forced for: %s; TPAP fallback: %s)",
-        ", ".join(sorted(FORCE_XOR_HOSTS)) or "none",
+        "kasa_klap_fix applied (TPAP fallback: %s)",
         "off, python-kasa too old"
         if SmartProtocol is None
         else "on" if TPAP_CREDENTIALS else "on, no account configured",
