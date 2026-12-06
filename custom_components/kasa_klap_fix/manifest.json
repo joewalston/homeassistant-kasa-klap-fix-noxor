@@ -1,8 +1,8 @@
 {
   "domain": "kasa_klap_fix",
-  "name": "Kasa KLAP v2 auth fix",
-  "version": "1.1.2",
-  "documentation": "https://github.com/tnummy/homeassistant-kasa-klap-fix",
+  "name": "Kasa KLAP Fix (XOR-free)",
+  "version": "2.0.0",
+  "documentation": "https://github.com/jwalston/homeassistant-kasa-klap-fix-noxor",
   "dependencies": [],
   "codeowners": [],
   "iot_class": "local_polling",

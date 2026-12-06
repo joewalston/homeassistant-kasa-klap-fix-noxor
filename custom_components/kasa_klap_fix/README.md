@@ -1,5 +1,9 @@
 # kasa_klap_fix
 
+**Kasa KLAP Fix (XOR-free)** — a fork of
+[tnummy/homeassistant-kasa-klap-fix](https://github.com/tnummy/homeassistant-kasa-klap-fix)
+at v1.1.2, released as v2.0.0 and developed independently from there.
+
 Makes Kasa devices work in Home Assistant when KLAP authentication fails with
 "Device response did not match our challenge", despite correct credentials, or
 when a firmware update (for example HS200 1.4.0) replaced KLAP with TPAP and the
@@ -7,7 +11,7 @@ device went unavailable.
 
 ## What it does
 
-Patches python-kasa at runtime with three fallbacks, each used only after a
+Patches python-kasa at runtime with two fallbacks, each used only after a
 device's normal login fails:
 
 1. **KLAP v1 -> v2 hashes.** Legacy IOT devices that took a firmware update keep
@@ -16,17 +20,17 @@ device's normal login fails:
    PR #1731 only fixes devices reporting `lv >= 2`; devices signalling with
    `new_klap: 1` are missed because `EncryptionScheme` drops that field.
 
-2. **Unauthenticated XOR.** If KLAP still fails and the device answers the
-   legacy port 9999, that connection is switched to `XorTransport`, which needs
-   no credentials at all.
-
-3. **TPAP.** If a `SMART.*` device fails its KLAP or AES login and confirms it
+2. **TPAP.** If a `SMART.*` device fails its KLAP or AES login and confirms it
    knows the TPAP login, that connection is switched to the TPAP transport in
    `tpap/`. Needs the TP-Link account; see "TPAP fallback" below.
 
 It also asks every IOT-family device what type it is before creating it, so
 strips, dimmers and wall switches reached this way are not created as a plain
 plug.
+
+A device that fails every supported protocol is left unconnected, with a
+one-time warning in the log: this fork never connects a device without
+authenticating.
 
 Each decision is made per live connection, not from a list of IP addresses,
 so it survives DHCP reassignment. Devices that authenticate normally are never
@@ -41,32 +45,9 @@ touched and take no extra round trip.
 
 3. Restart Home Assistant.
 
-That is the whole configuration.
-
-## Optional
-
-`force_xor_hosts` skips the one doomed KLAP handshake per device at startup.
-It is not required and is not recommended unless startup time matters:
-
-    kasa_klap_fix:
-      force_xor_hosts:
-        - 192.168.1.50
-
-## Security note
-
-XOR is unauthenticated and unencrypted. Anyone on your LAN can control a device
-reached this way. Port 9999 is already open on those devices regardless of
-whether this integration uses it, so this adds no new exposure - but it is a
-real property of the workaround.
-
-## Verifying
-
-After restart, check Settings > System > Logs for lines like:
-
-    KLAP authentication failed for 192.168.1.50 but port 9999 is open;
-    falling back to the unauthenticated XOR transport.
-
-That means it worked.
+That is the whole configuration. A device that needs the TPAP fallback
+(firmware that replaced KLAP with TPAP, for example HS200 1.4.0) also needs
+the account, below.
 
 ## TPAP fallback (v1.1.0)
 
@@ -82,9 +63,9 @@ with TPAP instead:
       username: !secret tplink_username
       password: !secret tplink_password
 
-- Decided per connection, like the XOR fallback: a device is only moved to TPAP
-  after its normal login fails and it confirms it knows the TPAP login. Devices
-  that still log in normally are not touched.
+- Decided per connection: a device is only moved to TPAP after its normal
+  login fails and it confirms it knows the TPAP login. Devices that still log
+  in normally are not touched.
 - The password is needed because TPAP proves knowledge of the real account
   password; the hash Home Assistant stores is not enough. It is used in memory
   only and is not written into the device's config entry.
@@ -97,3 +78,29 @@ with TPAP instead:
   fallback once Home Assistant ships a python-kasa with TPAP support.
 - Tested against HS200(US) hardware 5.26 on firmware 1.4.0 with python-kasa
   0.10.2. Other models are untested.
+
+## Security note
+
+This fork makes no unauthenticated connections. A device that the supported
+protocols (KLAP v1, KLAP v2, TPAP) cannot reach is left unconnected rather
+than connected over the legacy unencrypted one; such a device needs the
+upstream component instead.
+
+## Verifying
+
+After restart, check Settings > System > Logs for lines like:
+
+    kasa_klap_fix: patch applied (TP-Link account for TPAP: not configured)
+
+    192.168.1.50 failed KLAP v1 and v2 authentication; the legacy
+    unauthenticated protocol is not supported in this fork, so it will not
+    connect unless a supported protocol works.
+
+    192.168.1.60 failed its login (Credentials must be supplied) and no
+    further protocol fallback applies; it will not connect unless a
+    supported protocol works.
+
+A device that recovered through the v2 retry logs its login normally; a device
+moved to TPAP logs `... using a TPAP login with the configured TP-Link
+account`. A device that will not connect logs one of the warnings above once
+and is not retried in that session.

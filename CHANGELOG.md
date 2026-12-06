@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.0.0 (XOR-free fork) — 2026-12-05
+
+### Changed
+
+- **Forked from upstream v1.1.2, re-versioned as 2.0.0**, and developed
+  independently at
+  [jwalston/homeassistant-kasa-klap-fix-noxor](https://github.com/jwalston/homeassistant-kasa-klap-fix-noxor).
+  The domain is unchanged (`kasa_klap_fix`): install this component or the
+  upstream one, not both.
+- **Removed all legacy unauthenticated XOR support** — the port 9999
+  fallback, the `force_xor_hosts` option, and the `XorTransport` usage — so
+  this component can never connect to a device without authentication. A
+  device that no supported protocol can reach now fails with a clear error
+  and a one-time warning instead:
+
+      192.168.1.50 failed KLAP v1 and v2 authentication; the legacy
+      unauthenticated protocol is not supported in this fork, so it will not
+      connect unless a supported protocol works.
+
+- KLAP v1 → v2 retry, the TPAP fallback, the device-type fix and the v1.1.2
+  probe behaviour are unchanged from v1.1.2.
+
+### Added
+
+- A simulated-device pytest suite covering the patched handshake and the
+  protocol fallbacks.
+- HACS install of the fork as a custom repository (`hacs.json` and
+  `manifest.json` renamed for the fork; `render_readme` retained).
+
+### Removed
+
+- The v1.1.2 quick-start infographic, which depicted the XOR fallback this
+  fork removes; the installation steps in the README cover the same flow.
+
+### Notes
+
+- Targets the current python-kasa 0.10.x line, as v1.1.2 did.
+- A device whose only remaining protocol was the unauthenticated XOR one
+  (firmware that validates against a per-device cloud secret) is not covered
+  by this fork. Use
+  [tnummy/homeassistant-kasa-klap-fix](https://github.com/tnummy/homeassistant-kasa-klap-fix)
+  for those.
+
 ## 1.1.2 — 2026-12-01
 
 ### Fixed

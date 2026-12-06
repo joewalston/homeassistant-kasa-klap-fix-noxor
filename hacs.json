@@ -1,5 +1,5 @@
 {
-  "name": "Kasa KLAP Fix",
+  "name": "Kasa KLAP Fix (XOR-free)",
   "render_readme": true,
   "homeassistant": "2024.1.0"
 }
