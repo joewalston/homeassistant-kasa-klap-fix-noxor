@@ -1,2 +1,7 @@
 .DS_Store
 __pycache__/
+
+# e2e test output and per-profile venvs
+e2e_results/
+.venv-e2e/
+.venv-noxor/
