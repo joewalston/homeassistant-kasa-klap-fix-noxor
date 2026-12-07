@@ -10,6 +10,10 @@ independently from that point on.
   KLAP v2 or a TPAP account login.
 - **What is the same:** the KLAP v1 → v2 retry, the TPAP fallback and the
   device-type fix from v1.1.2, unchanged.
+- **Works on both python-kasa lines:** the patch runs on python-kasa 0.10.2
+  (before the 2026.2 upgrade) and 0.11.0.1 (the 2026.2 upgrade); the
+  end-to-end suite verifies both. See [Compatibility and
+  testing](#compatibility-and-testing).
 - The domain is still `kasa_klap_fix`, so **do not install this alongside the
   upstream component** — pick one.
 - A device whose only remaining protocol was the unauthenticated XOR one
@@ -165,8 +169,8 @@ The TPAP fallback needs a TP-Link account that can log in to the device.
 - On first use the fallback needs the `ecdsa` package; it is installed from
   the pinned requirement and cached in the Home Assistant environment
   afterwards.
-- Tested against HS200(US) hardware 5.26 on firmware 1.4.0 with python-kasa
-  0.10.2. Other models are untested.
+- Tested against HS200(US) hardware 5.26 on firmware 1.4.0, on both
+  python-kasa 0.10.2 and 0.11.0.1. Other models are untested.
 
 ## Security notes
 
@@ -191,6 +195,35 @@ The TPAP fallback needs a TP-Link account that can log in to the device.
   session after a refusal), and it asks for the login method and a fresh
   challenge — it does not assert a password, so it cannot trigger a
   lockout.
+
+## Compatibility and testing
+
+The patch resolves every python-kasa class lazily at startup, so the same
+component runs on both python-kasa lines that matter for the 2026.2 story:
+
+- **python-kasa 0.10.2** — the version before the upgrade. Here the fork's
+  v1 → v2 retry and the unauthenticated-connection refusal are the active
+  changes; python-kasa has no v2 retry and no XOR path of its own yet.
+- **python-kasa 0.11.0.1** — the version shipped in Home Assistant 2026.2.
+  It already retries v1 → v2 on its own and never falls back to the
+  unauthenticated protocol, so the fork's contribution there is the TPAP
+  fallback, the device-type fix, the startup-race retry, and the explicit
+  "will not connect unauthenticated" log line.
+
+`tests/` holds an end-to-end suite that runs against a battery of simulated
+Kasa devices (a local server implementing the KLAP v1/v2, unauthenticated,
+and TPAP protocols, plus a discovery responder):
+
+```
+$ tests/run_e2e.sh all
+```
+
+builds a venv per python-kasa line and asserts one expected outcome per
+scenario — a device that recovers through the v2 retry, a `new_klap: 1`
+retry, a TPAP device with and without a configured account, a device with
+wrong credentials (which must fail cleanly instead of connecting
+unauthenticated), and an IOT device whose type is corrected from the login
+response. Six scenarios, both python-kasa lines; the suite passes on each.
 
 ## Status
 
