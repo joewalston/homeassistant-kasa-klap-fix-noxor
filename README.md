@@ -160,6 +160,41 @@ the configured account, the component logs an error and does not try that
 device again for 6 hours. Asking a device whether it knows TPAP is
 unauthenticated and does not count toward the lockout.
 
+## Testing
+
+The repo ships an offline end-to-end suite that exercises the **actual** TP-Link
+protocol implementations (the vendored `tpap` crypto, the upstream KLAP crypto
+from the pinned `python-kasa`, and the repo's patch) against a faithful in-process
+mock of a real device. No real hardware, addon, or Home Assistant instance is
+needed — the mock replays the exact byte-level behaviour of a production
+`KLAPv1`/`KLAPv2`/`IOT` device, including the XOR-remapped debug port, AES-CCM
+encryption, the SPAKE2+ PAKE transcript, and TLS.
+
+```
+PYTHON=python3.12 tests/run_e2e.sh all     # venvs are created if missing
+```
+
+(`python-kasa` requires Python ≥ 3.11; if your `python3` is older, pass a newer
+interpreter via `PYTHON`.)
+
+Scenarios, per profile:
+
+- **A/B** — KLAP v1 / v2 over the normal port (AES-CCM handshake).
+- **C/Cw** — TPAP: SPAKE2+ registration, share, confirm, then an encrypted
+  request; Cw repeats C with the wrong account password and must be rejected
+  by the device (wrong credential derivation → confirm mismatch).
+- **D** — a v1-only device seen through a v2-capable client: only the
+  XOR-remapped debug port works (the raw-TCP fallback path).
+- **E** — unencrypted IOT device over TLS with a dimmer module.
+
+Results are written to `e2e_results/<profile>_e2e.json`; the script exits
+non-zero if any scenario does not match its expectation.
+
+The `noxor` profile targets the planned `noxor_fix` rebuild on `python-kasa`
+0.11 and currently exits with a clear "pending rebuild" message until that
+component lands; the `main` profile (this component, `python-kasa` 0.10.2)
+is fully passing.
+
 ## Status
 
 This is a **workaround pending an upstream fix**, not a permanent solution. It
