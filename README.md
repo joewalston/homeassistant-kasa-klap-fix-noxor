@@ -102,7 +102,7 @@ survives DHCP reassignment.
 
 1. Copy this folder to `<config>/custom_components/kasa_klap_fix/` — or, if
    you use HACS, add
-   [`jwalston/homeassistant-kasa-klap-fix-noxor`](https://github.com/jwalston/homeassistant-kasa-klap-fix-noxor)
+   [`joewalston/homeassistant-kasa-klap-fix-noxor`](https://github.com/joewalston/homeassistant-kasa-klap-fix-noxor)
    to HACS as a custom repository and install it from there.
 2. Add to `configuration.yaml`:
 

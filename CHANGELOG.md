@@ -6,7 +6,7 @@
 
 - **Forked from upstream v1.1.2, re-versioned as 2.0.0**, and developed
   independently at
-  [jwalston/homeassistant-kasa-klap-fix-noxor](https://github.com/jwalston/homeassistant-kasa-klap-fix-noxor).
+  [joewalston/homeassistant-kasa-klap-fix-noxor](https://github.com/joewalston/homeassistant-kasa-klap-fix-noxor).
   The domain is unchanged (`kasa_klap_fix`): install this component or the
   upstream one, not both.
 - **Removed all legacy unauthenticated XOR support** — the port 9999
